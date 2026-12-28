@@ -314,15 +314,12 @@ static void switchToTwlBlowfish(sNDSHeaderExt* ndsHeader) {
 	twlBlowfish = true;
 }
 
+static u32 cardUnlock(sNDSHeaderExt* ndsHeader);
+
 u32 cardInit (sNDSHeaderExt* ndsHeader) {
-	u32 portFlagsKey1, portFlagsSecRead;
 	normalChip = false; // As defined by GBAtek, normal chip secure area and header are accessed in blocks of 0x200, other chip in blocks of 0x1000
 	nandChip = false;
 	nandSection = -1;
-	int secureBlockNumber;
-	int i;
-	u8 cmdData[8] __attribute__ ((aligned));
-	GameCode* gameCode;
 	noSlotCrypto = false;
 	twlBlowfish = false;
 
@@ -378,6 +375,16 @@ u32 cardInit (sNDSHeaderExt* ndsHeader) {
 
 	// Check header CRC
 	if (ndsHeader->headerCRC16 != swiCRC16(0xFFFF, (void*)ndsHeader, 0x15E))return ERR_HEAD_CRC;
+
+	return cardUnlock(ndsHeader);
+}
+
+static u32 cardUnlock(sNDSHeaderExt* ndsHeader) {
+	u32 portFlagsKey1, portFlagsSecRead;
+	int secureBlockNumber;
+	int i;
+	u8 cmdData[8] __attribute__ ((aligned));
+	GameCode* gameCode;
 
 	iCardId = cardReadID(CARD_CLK_SLOW);
 	while(REG_ROMCTRL & CARD_BUSY)swiWaitForVBlank();
@@ -483,6 +490,87 @@ u32 cardInit (sNDSHeaderExt* ndsHeader) {
 	}
 
 	return ERR_NONE;
+}
+
+static void WaitFrames(int frames) { for(int i = 0; i < frames; i++)swiWaitForVBlank(); }
+
+static void ReleaseCardArm7() {
+	while(fifoCheckValue32(FIFO_USER_04))fifoGetValue32(FIFO_USER_04);
+	sysSetCardOwner(BUS_OWNER_ARM7);
+	fifoSendValue32(FIFO_USER_03, 1);
+	for(int i = 0; i < 60 && !fifoCheckValue32(FIFO_USER_04); i++)swiWaitForVBlank();
+	sysSetCardOwner(BUS_OWNER_ARM9);
+}
+
+// Command B0 of an R4 until it is ready (4 in the lowest bits). 0 or FFFFFFFF: no answer.
+// 5: the answer changes all the time, so the start went wrong
+static u32 AskR4(int frames, int silentFrames) {
+	u32 data = 0xFFFFFFFF, last;
+	u16 line = REG_VCOUNT;
+	for(int silent = 0; frames > 0 && silent < silentFrames;) {
+		last = data;
+		data = 0xFFFFFFFF;
+		REG_AUXSPICNTH = CARD_CR1_ENABLE | CARD_CR1_IRQ;
+		for(int i = 0; i < 8; i++)REG_CARD_COMMAND[i] = i ? 0 : 0xB0;
+		REG_ROMCTRL = 0xA7586000;
+		while(REG_ROMCTRL & CARD_BUSY) { if(REG_ROMCTRL & CARD_DATA_READY)data = REG_CARD_DATA_RD; }
+		if((data == last) && ((data & 7) == 4))break;
+		if((data != 0) && (data != 0xFFFFFFFF) && (data != iCardId))silent = 0;
+		if(REG_VCOUNT < line) { frames--; silent++; }
+		line = REG_VCOUNT;
+	}
+	return (data == last) ? data : 5;
+}
+
+// R4DS.nds needs an R4 which is already running and ready. A silent card is started in a different way with each try.
+// The header is read here and not with cardInit, because R4 Upgrade does not always give it a second time. False: the card is not an R4.
+// chosen: it should be an R4, so try more
+bool WakeR4(bool chosen) {
+	static const u8 off[5] = { 30, 30, 60, 60, 120 }, on[5] = { 30, 60, 30, 120, 60 };
+	const u32 flags = CARD_ACTIVATE | CARD_nRESET | CARD_CLK_SLOW | CARD_BLK_SIZE(1) | CARD_DELAY1(0x1FFF) | CARD_DELAY2(0x3F);
+	sysSetCardOwner(BUS_OWNER_ARM9);
+	ReleaseCardArm7();
+	if(((REG_SCFG_MC & 0x0C) == 0x08) && ((AskR4(30, 30) & 7) == 4))return true;	// Started by the DSi menu
+
+	for(int i = 0; i < 5; i++) {
+		disableSlot1();
+		for(int j = 0; j < 120 && (REG_SCFG_MC & 0x0C); j++)swiWaitForVBlank();
+		if(REG_SCFG_MC & 0x0C)return false;	// SCFG is locked
+		WaitFrames(off[i]);
+		enableSlot1();
+		for(int j = 0; j < 120 && (REG_SCFG_MC & 0x0C) != 0x08; j++)swiWaitForVBlank();
+		WaitFrames(5);
+		ReleaseCardArm7();
+		REG_ROMCTRL = CARD_nRESET;
+		WaitFrames(on[i]);
+		if(i == 2) {
+			REG_ROMCTRL = 0;
+			REG_AUXSPICNT = 0;
+			WaitFrames(6);
+			REG_AUXSPICNT = CARD_CR1_ENABLE | CARD_CR1_IRQ;
+			REG_ROMCTRL = CARD_nRESET | CARD_SEC_SEED;
+			WaitFrames(6);
+		}
+		if(i == 4)cardReadID(CARD_CLK_SLOW);
+		else if(i != 1)cardParamCommand(CARD_CMD_DUMMY, 0, flags, NULL, 0);
+
+		for(int j = 0; j < 3; j++) {
+			toncset(headerData, 0, 0x200);
+			cardParamCommand(CARD_CMD_HEADER_READ, 0, flags, headerData, 0x200/sizeof(u32));
+			// CRC of the logo, the one of the header is wrong on some cards
+			if(swiCRC16(0xFFFF, (u8*)headerData + 0xC0, 0x9C) == 0xCF56) {
+				((sNDSHeaderExt*)headerData)->cardControl13 &= ~CARD_WR;
+				cardUnlock((sNDSHeaderExt*)headerData);
+				const u32 data = AskR4(600, chosen ? 180 : 60);
+				const bool silent = (data == 0) || (data == 0xFFFFFFFF) || (data == iCardId);
+				if(!silent && (data & 7) && ((data & 7) <= 4))return true;
+				if(silent && !chosen)return false;
+				break;
+			}
+			WaitFrames(15);
+		}
+	}
+	return false;
 }
 
 // If booted from DSi System Menu short cart init with no card reads or pokes to rom ctrl registers can be done.

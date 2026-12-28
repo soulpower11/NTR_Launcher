@@ -85,6 +85,12 @@ static const char* NitroDestFileList[FileListSize] = {
 
 static void DoWait(int waitTime = 30) { for (int i = 0; i < waitTime; i++)swiWaitForVBlank(); };
 
+// An R4 can't be started as a game, so use R4DS.nds. Returns if it is another card
+void StartR4Card(tLauncherSettings launchdata) {
+	const char* args[1] = { "sd:/NTR_Launcher/R4DS.nds" };
+	if ((access(args[0], F_OK) == 0) && WakeR4(false))runNdsFile(args[0], 1, args, launchdata);
+}
+
 static void DoCardInit() {
 	sysSetCardOwner(BUS_OWNER_ARM9);
 	switch (REG_SCFG_MC) {
@@ -181,6 +187,7 @@ static int BrowserUI(tLauncherSettings launchdata) {
 		} else {
 			iprintf("Running %s with %d parameters\n", argarray[0].c_str(), argarray.size());
 			// Make a copy of argarray using C strings, for the sake of runNdsFile
+			if (!strcasecmp(filename.c_str(), "R4DS.nds") && (REG_SCFG_MC != 0x11))WakeR4(true);
 			vector<const char*> c_args;
 			for (const auto& arg: argarray) { c_args.push_back(arg.c_str()); }
 			// Try to run the NDS file with the given arguments
@@ -201,6 +208,7 @@ static int BrowserUI(tLauncherSettings launchdata) {
 		argarray.clear();
 	}
 	if (cartSelected) {
+		StartR4Card(launchdata);
 		// DS-Xtreme does not like running in TWL clock speeds.
 		// (write function likely goes too fast and semi-bricks hidden sector region randomly when using official launcher)
 		if (!memcmp(gameTitle, "D!S!XTREME", 10)) {

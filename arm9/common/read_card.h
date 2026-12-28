@@ -40,6 +40,7 @@ extern u32 cardNandRomEnd;
 extern u32 cardNandRwStart;
 
 void ResetSlot();
+bool WakeR4(bool chosen);
 
 u32 cardInit (sNDSHeaderExt* ndsHeader);
 u32 cardInitShort(sNDSHeaderExt* ndsHeader);

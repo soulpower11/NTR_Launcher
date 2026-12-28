@@ -26,6 +26,7 @@
 
 #include "launcherData.h"
 
+void StartR4Card(tLauncherSettings launchdata);
 void StartFileBrowser(tLauncherSettings launchdata, bool nitroFSMounted);
 
 #endif // HBMENU_H
