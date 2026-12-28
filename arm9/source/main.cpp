@@ -331,6 +331,7 @@ int main() {
 	if ((stage2Menu || (REG_SCFG_MC == 0x11)) && fatInit) { 
 		StartStage2Mode(LaunchData, nitroInit);
 	} else {
+		if (fatInit && (REG_SCFG_MC == 0x18))StartR4Card(LaunchData);
 		// DoCardInit(debugmode, fastBoot);
 		DoCardInit(debugmode, false);
 		// DS-Xtreme does not like running in TWL clock speeds.

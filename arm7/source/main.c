@@ -195,6 +195,12 @@ static void NDSTouchscreenMode() {
 void VcountHandler() { inputGetAndSend(); }
 
 void VblankHandler(void) { 
+	// For WakeR4 of arm9. Without the reset bit of arm7 the card is reset when arm7 gets the slot
+	if (fifoCheckValue32(FIFO_USER_03)) {
+		fifoGetValue32(FIFO_USER_03);
+		REG_ROMCTRL = CARD_nRESET;
+		fifoSendValue32(FIFO_USER_04, 1);
+	}
 	if (!touchScreenCheck) {
 		if(fifoCheckValue32(FIFO_USER_01)) { 
 			if (cdcReadReg(CDC_SOUND, 0x22) == 0xF0) {
