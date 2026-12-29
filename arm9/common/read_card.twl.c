@@ -539,9 +539,15 @@ static bool RestartCard(int off, int on) {
 	return true;
 }
 
+// The header which was read last is the one of the r4-dsl.net card. Another R4 may have the same
+bool IsR4DSL() {
+	sNDSHeaderExt* ndsHeader = (sNDSHeaderExt*)headerData;
+	return !memcmp(ndsHeader->gameCode, "ASMA", 4) && (ndsHeader->readTimeout == 0x201E) && (ndsHeader->cardControl13 == 0x00586000);
+}
+
 // R4DS.nds needs an R4 which is already running and ready. A silent card is started in a different way with each try.
 // The header is read here and not with cardInit, because R4 Upgrade does not always give it a second time. False: the card is not an R4.
-// chosen: it should be an R4, so try more
+// chosen: it should be an R4, so try more. If not chosen, it stops at a header like the one of r4-dsl.net: check IsR4DSL then
 bool WakeR4(bool chosen) {
 	static const u8 off[5] = { 30, 30, 60, 60, 120 }, on[5] = { 30, 60, 30, 120, 60 };
 	const u32 flags = CARD_ACTIVATE | CARD_nRESET | CARD_CLK_SLOW | CARD_BLK_SIZE(1) | CARD_DELAY1(0x1FFF) | CARD_DELAY2(0x3F);
@@ -567,6 +573,7 @@ bool WakeR4(bool chosen) {
 			cardParamCommand(CARD_CMD_HEADER_READ, 0, flags, headerData, 0x200/sizeof(u32));
 			// CRC of the logo, the one of the header is wrong on some cards
 			if(swiCRC16(0xFFFF, (u8*)headerData + 0xC0, 0x9C) == 0xCF56) {
+				if(!chosen && IsR4DSL())return false;
 				((sNDSHeaderExt*)headerData)->cardControl13 &= ~CARD_WR;
 				cardUnlock((sNDSHeaderExt*)headerData);
 				const u32 data = AskR4(600, chosen ? 180 : 60, R4_PORT);
@@ -616,11 +623,13 @@ static void UnlockR4DSL(sNDSHeaderExt* ndsHeader, u32 flags) {
 	cardDelay(pause);
 }
 
-// The same for R4DS_DSL.nds and the card of r4-dsl.net. It stops with the first encrypted command after the start, so WakeR4 can't be used
-bool WakeR4DSL() {
+// The same for R4DS_DSL.nds and the card of r4-dsl.net. It stops with the first encrypted command after the start, so WakeR4 can't be used.
+// Not chosen: false if the card takes encrypted commands, then it is another R4 with the same header
+bool WakeR4DSL(bool chosen) {
+	bool checked = chosen;
 	const u32 flags = CARD_ACTIVATE | CARD_nRESET | CARD_CLK_SLOW | CARD_BLK_SIZE(1) | CARD_DELAY1(0x1FFF) | CARD_DELAY2(0x3F);
 	sysSetCardOwner(BUS_OWNER_ARM9);
-	for(int i = 0; i < 3; i++) {
+	for(int i = 0; i < 4; i++) {
 		if(!RestartCard(30, 30))return false;
 		cardParamCommand(CARD_CMD_DUMMY, 0, (flags & ~CARD_BLK_SIZE(7)) | CARD_BLK_SIZE(5), NULL, 0);
 		cardReadID(CARD_CLK_SLOW);
@@ -631,7 +640,10 @@ bool WakeR4DSL() {
 		iCardId = cardReadID(CARD_CLK_SLOW);
 		UnlockR4DSL((sNDSHeaderExt*)headerData, flags);
 		WaitFrames(30);
-		if((AskR4(480, 60, R4_PORT_PLAIN) & 7) == 4)return true;
+		if((AskR4(480, 60, R4_PORT_PLAIN) & 7) != 4)continue;
+		if(checked)return true;
+		if((AskR4(30, 30, R4_PORT) & 7) == 4)return false;
+		checked = true;	// The card stopped now, start it again
 	}
 	return false;
 }
