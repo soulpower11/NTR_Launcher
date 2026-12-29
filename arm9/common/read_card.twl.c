@@ -502,9 +502,12 @@ static void ReleaseCardArm7() {
 	sysSetCardOwner(BUS_OWNER_ARM9);
 }
 
+#define R4_PORT 0xA7586000
+#define R4_PORT_PLAIN 0xAF184000	// not encrypted
+
 // Command B0 of an R4 until it is ready (4 in the lowest bits). 0 or FFFFFFFF: no answer.
 // 5: the answer changes all the time, so the start went wrong
-static u32 AskR4(int frames, int silentFrames) {
+static u32 AskR4(int frames, int silentFrames, u32 port) {
 	u32 data = 0xFFFFFFFF, last;
 	u16 line = REG_VCOUNT;
 	for(int silent = 0; frames > 0 && silent < silentFrames;) {
@@ -512,7 +515,7 @@ static u32 AskR4(int frames, int silentFrames) {
 		data = 0xFFFFFFFF;
 		REG_AUXSPICNTH = CARD_CR1_ENABLE | CARD_CR1_IRQ;
 		for(int i = 0; i < 8; i++)REG_CARD_COMMAND[i] = i ? 0 : 0xB0;
-		REG_ROMCTRL = 0xA7586000;
+		REG_ROMCTRL = port;
 		while(REG_ROMCTRL & CARD_BUSY) { if(REG_ROMCTRL & CARD_DATA_READY)data = REG_CARD_DATA_RD; }
 		if((data == last) && ((data & 7) == 4))break;
 		if((data != 0) && (data != 0xFFFFFFFF) && (data != iCardId))silent = 0;
@@ -520,6 +523,20 @@ static u32 AskR4(int frames, int silentFrames) {
 		line = REG_VCOUNT;
 	}
 	return (data == last) ? data : 5;
+}
+
+static bool RestartCard(int off, int on) {
+	disableSlot1();
+	for(int j = 0; j < 120 && (REG_SCFG_MC & 0x0C); j++)swiWaitForVBlank();
+	if(REG_SCFG_MC & 0x0C)return false;	// SCFG is locked
+	WaitFrames(off);
+	enableSlot1();
+	for(int j = 0; j < 120 && (REG_SCFG_MC & 0x0C) != 0x08; j++)swiWaitForVBlank();
+	WaitFrames(5);
+	ReleaseCardArm7();
+	REG_ROMCTRL = CARD_nRESET;
+	WaitFrames(on);
+	return true;
 }
 
 // R4DS.nds needs an R4 which is already running and ready. A silent card is started in a different way with each try.
@@ -530,19 +547,10 @@ bool WakeR4(bool chosen) {
 	const u32 flags = CARD_ACTIVATE | CARD_nRESET | CARD_CLK_SLOW | CARD_BLK_SIZE(1) | CARD_DELAY1(0x1FFF) | CARD_DELAY2(0x3F);
 	sysSetCardOwner(BUS_OWNER_ARM9);
 	ReleaseCardArm7();
-	if(((REG_SCFG_MC & 0x0C) == 0x08) && ((AskR4(30, 30) & 7) == 4))return true;	// Started by the DSi menu
+	if(((REG_SCFG_MC & 0x0C) == 0x08) && ((AskR4(30, 30, R4_PORT) & 7) == 4))return true;	// Started by the DSi menu
 
 	for(int i = 0; i < 5; i++) {
-		disableSlot1();
-		for(int j = 0; j < 120 && (REG_SCFG_MC & 0x0C); j++)swiWaitForVBlank();
-		if(REG_SCFG_MC & 0x0C)return false;	// SCFG is locked
-		WaitFrames(off[i]);
-		enableSlot1();
-		for(int j = 0; j < 120 && (REG_SCFG_MC & 0x0C) != 0x08; j++)swiWaitForVBlank();
-		WaitFrames(5);
-		ReleaseCardArm7();
-		REG_ROMCTRL = CARD_nRESET;
-		WaitFrames(on[i]);
+		if(!RestartCard(off[i], on[i]))return false;
 		if(i == 2) {
 			REG_ROMCTRL = 0;
 			REG_AUXSPICNT = 0;
@@ -561,7 +569,7 @@ bool WakeR4(bool chosen) {
 			if(swiCRC16(0xFFFF, (u8*)headerData + 0xC0, 0x9C) == 0xCF56) {
 				((sNDSHeaderExt*)headerData)->cardControl13 &= ~CARD_WR;
 				cardUnlock((sNDSHeaderExt*)headerData);
-				const u32 data = AskR4(600, chosen ? 180 : 60);
+				const u32 data = AskR4(600, chosen ? 180 : 60, R4_PORT);
 				const bool silent = (data == 0) || (data == 0xFFFFFFFF) || (data == iCardId);
 				if(!silent && (data & 7) && ((data & 7) <= 4))return true;
 				if(silent && !chosen)return false;
@@ -569,6 +577,61 @@ bool WakeR4(bool chosen) {
 			}
 			WaitFrames(15);
 		}
+	}
+	return false;
+}
+
+// Unlocks the card of r4-dsl.net: slow clock and a pause after each command
+static void UnlockR4DSL(sNDSHeaderExt* ndsHeader, u32 flags) {
+	u8 cmdData[8] __attribute__ ((aligned));
+	const u16 pause = ndsHeader->readTimeout;
+	const u32 read = (ndsHeader->cardControlBF & (CARD_DELAY1(0x1FFF) | CARD_DELAY2(0x3F))) | CARD_CLK_SLOW | CARD_ACTIVATE | CARD_nRESET;
+	const u32 key1 = read | CARD_SEC_LARGE | CARD_SEC_EN | CARD_SEC_DAT;
+
+	init_keycode(((GameCode*)ndsHeader->gameCode)->key, 2, 8, 0);
+	initKey1Encryption(cmdData, 0);
+	cardPolledTransfer(flags & ~CARD_BLK_SIZE(7), NULL, 0, cmdData);
+	cardDelay(pause);
+	createEncryptedCommand(CARD_CMD_ACTIVATE_SEC, cmdData, 0);
+	cardPolledTransfer(read | CARD_SEC_LARGE, NULL, 0, cmdData);
+	cardDelay(pause);
+
+	REG_ROMCTRL = 0;
+	REG_CARD_1B0 = (cardSeedBytes[ndsHeader->deviceType & 0x07] | (key1data.nnn << 15) | (key1data.mmm << 27) | 0x6000);
+	REG_CARD_1B4 = 0x879B9B05;
+	REG_CARD_1B8 = (key1data.mmm >> 5);
+	REG_CARD_1BA = 0x5c;
+	REG_ROMCTRL = (CARD_nRESET | CARD_SEC_SEED | CARD_SEC_EN | CARD_SEC_DAT);
+
+	createEncryptedCommand(CARD_CMD_SECURE_CHIPID, cmdData, 0);
+	cardPolledTransfer(key1 | CARD_BLK_SIZE(7), NULL, 0, cmdData);
+	cardDelay(pause);
+	for(int i = 0; i < 4; i++) {
+		createEncryptedCommand(CARD_CMD_SECURE_READ, cmdData, 4 + i);
+		cardPolledTransfer(key1 | CARD_BLK_SIZE(4), secureArea + i * 0x400, 0x400, cmdData);
+		cardDelay(pause);
+	}
+	createEncryptedCommand(CARD_CMD_DATA_MODE, cmdData, 0);
+	cardPolledTransfer(key1, NULL, 0, cmdData);
+	cardDelay(pause);
+}
+
+// The same for R4DS_DSL.nds and the card of r4-dsl.net. It stops with the first encrypted command after the start, so WakeR4 can't be used
+bool WakeR4DSL() {
+	const u32 flags = CARD_ACTIVATE | CARD_nRESET | CARD_CLK_SLOW | CARD_BLK_SIZE(1) | CARD_DELAY1(0x1FFF) | CARD_DELAY2(0x3F);
+	sysSetCardOwner(BUS_OWNER_ARM9);
+	for(int i = 0; i < 3; i++) {
+		if(!RestartCard(30, 30))return false;
+		cardParamCommand(CARD_CMD_DUMMY, 0, (flags & ~CARD_BLK_SIZE(7)) | CARD_BLK_SIZE(5), NULL, 0);
+		cardReadID(CARD_CLK_SLOW);
+		toncset(headerData, 0, 0x200);
+		cardParamCommand(CARD_CMD_HEADER_READ, 0, flags, headerData, 0x200/sizeof(u32));
+		if(swiCRC16(0xFFFF, (u8*)headerData + 0xC0, 0x9C) != 0xCF56)continue;
+		cardReadID(CARD_CLK_SLOW);
+		iCardId = cardReadID(CARD_CLK_SLOW);
+		UnlockR4DSL((sNDSHeaderExt*)headerData, flags);
+		WaitFrames(30);
+		if((AskR4(480, 60, R4_PORT_PLAIN) & 7) == 4)return true;
 	}
 	return false;
 }
