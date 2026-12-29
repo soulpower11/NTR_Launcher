@@ -46,7 +46,7 @@ static char gameTitle[13] = {0};
 
 static ALIGN(4) u8* fileBuffer;
 
-static const int FileListSize = 14;
+static const int FileListSize = 15;
 static const u32 FileMaxSize = 0x500000;
 
 static const char* NitroSourceFileList[FileListSize] = {
@@ -58,12 +58,13 @@ static const char* NitroSourceFileList[FileListSize] = {
 	"nitro:/NTR_Launcher/EZFlashV.nds",			// 5
 	"nitro:/NTR_Launcher/NCARD.nds",			// 6
 	"nitro:/NTR_Launcher/R4DS.nds",				// 7
-	"nitro:/NTR_Launcher/R4DS_Ultra.nds",		// 8
-	"nitro:/NTR_Launcher/R4i_SDHC_AVRJ.nds",	// 9
-	"nitro:/NTR_Launcher/R4iGold_Launcher.nds",	// 10
-	"nitro:/NTR_Launcher/R4iSDHC_Demon.nds",	// 11
-	"nitro:/NTR_Launcher/R4SDHC_DSTT.nds",		// 12
-	"nitro:/NTR_Launcher/TTDS.nds"				// 13
+	"nitro:/NTR_Launcher/R4DS_DSL.nds",			// 8
+	"nitro:/NTR_Launcher/R4DS_Ultra.nds",		// 9
+	"nitro:/NTR_Launcher/R4i_SDHC_AVRJ.nds",	// 10
+	"nitro:/NTR_Launcher/R4iGold_Launcher.nds",	// 11
+	"nitro:/NTR_Launcher/R4iSDHC_Demon.nds",	// 12
+	"nitro:/NTR_Launcher/R4SDHC_DSTT.nds",		// 13
+	"nitro:/NTR_Launcher/TTDS.nds"				// 14
 };
 
 static const char* NitroDestFileList[FileListSize] = {
@@ -75,12 +76,13 @@ static const char* NitroDestFileList[FileListSize] = {
 	"sd:/NTR_Launcher/EZFlashV.nds",			// 5
 	"sd:/NTR_Launcher/NCARD.nds",				// 6
 	"sd:/NTR_Launcher/R4DS.nds",				// 7
-	"sd:/NTR_Launcher/R4DS_Ultra.nds",			// 8
-	"sd:/NTR_Launcher/R4i_SDHC_AVRJ.nds",		// 9
-	"sd:/NTR_Launcher/R4iGold_Launcher.nds",	// 10
-	"sd:/NTR_Launcher/R4iSDHC_Demon.nds",		// 11
-	"sd:/NTR_Launcher/R4SDHC_DSTT.nds",			// 12
-	"sd:/NTR_Launcher/TTDS.nds"					// 13
+	"sd:/NTR_Launcher/R4DS_DSL.nds",			// 8
+	"sd:/NTR_Launcher/R4DS_Ultra.nds",			// 9
+	"sd:/NTR_Launcher/R4i_SDHC_AVRJ.nds",		// 10
+	"sd:/NTR_Launcher/R4iGold_Launcher.nds",	// 11
+	"sd:/NTR_Launcher/R4iSDHC_Demon.nds",		// 12
+	"sd:/NTR_Launcher/R4SDHC_DSTT.nds",			// 13
+	"sd:/NTR_Launcher/TTDS.nds"					// 14
 };
 
 static void DoWait(int waitTime = 30) { for (int i = 0; i < waitTime; i++)swiWaitForVBlank(); };
@@ -188,6 +190,7 @@ static int BrowserUI(tLauncherSettings launchdata) {
 			iprintf("Running %s with %d parameters\n", argarray[0].c_str(), argarray.size());
 			// Make a copy of argarray using C strings, for the sake of runNdsFile
 			if (!strcasecmp(filename.c_str(), "R4DS.nds") && (REG_SCFG_MC != 0x11))WakeR4(true);
+			if (!strcasecmp(filename.c_str(), "R4DS_DSL.nds") && (REG_SCFG_MC != 0x11))WakeR4DSL();
 			vector<const char*> c_args;
 			for (const auto& arg: argarray) { c_args.push_back(arg.c_str()); }
 			// Try to run the NDS file with the given arguments
